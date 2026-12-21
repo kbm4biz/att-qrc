@@ -1615,6 +1615,12 @@
             align-items: end;
             margin-bottom: 14px;
         }
+        #analyticsExportButton {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
         .analytics-summary {
             display: grid;
             grid-template-columns: repeat(5, minmax(120px, 1fr));
@@ -3068,7 +3074,18 @@
                 </div>
 
                 <div class="teacher-block" data-teacher-block="analytics">
-                    <h3>متابعة تقدم الطلاب</h3>
+                    <div class="teacher-settings-header">
+                        <h3>متابعة تقدم الطلاب</h3>
+                        <div class="teacher-actions">
+                            <button type="button" id="analyticsExportButton" onclick="downloadTeacherAnalyticsCsv()" disabled
+                                title="تقدم الطلاب حسب الفلاتر الحالية مع أفضل دقة وسرعة معتمدتين لكل تمرين">
+                                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+                                </svg>
+                                تصدير CSV
+                            </button>
+                        </div>
+                    </div>
                     <div class="teacher-block-note">تابع إنجاز تمارين مهارات الطباعة وقارن السرعة والدقة للدورات التي فُعّل لها تقرير الطالب. أسماء التمارين تُقرأ من خيارات الحقل المخصص 3.</div>
                     <div class="analytics-toolbar">
                         <label class="teacher-field">
@@ -7147,6 +7164,10 @@
         }
 
         function downloadActiveTeacherCsv() {
+            if (activeTeacherTab === 'analytics') {
+                downloadTeacherAnalyticsCsv();
+                return;
+            }
             if (activeTeacherTab === 'attendance') {
                 downloadTeacherAttendanceCsv();
                 return;
@@ -7682,6 +7703,8 @@
             const message = document.getElementById('analyticsMessage');
             if (!message || activeTeacherTab !== 'analytics') return;
             const requestSequence = beginTeacherRead('analytics');
+            teacherAnalyticsResult = { rows: [], summary: {} };
+            document.getElementById('analyticsExportButton').disabled = true;
             message.className = 'status-bar teacher-message waiting';
             message.textContent = 'جاري إعداد المقارنة...';
 
@@ -7752,13 +7775,13 @@
             }
         }
 
-        function applyTeacherAnalyticsFilters() {
+        function getFilteredTeacherAnalyticsRows() {
             const allRows = Array.isArray(teacherAnalyticsResult.rows) ? teacherAnalyticsResult.rows : [];
             const query = normalizeTeacherSearchValue(document.getElementById('analyticsStudentSearch')?.value || '');
             const progressFilter = document.getElementById('analyticsProgressFilter')?.value || '';
             const exerciseFilter = document.getElementById('analyticsExerciseFilter')?.value || '';
 
-            const rows = allRows.filter(row => {
+            return allRows.filter(row => {
                 const haystack = normalizeTeacherSearchValue([row.name, row.traineeId, row.courseName].filter(Boolean).join(' '));
                 if (query && !haystack.includes(query)) return false;
 
@@ -7776,7 +7799,11 @@
                 }
                 return true;
             });
+        }
 
+        function applyTeacherAnalyticsFilters() {
+            const rows = getFilteredTeacherAnalyticsRows();
+            document.getElementById('analyticsExportButton').disabled = !rows.some(row => row.exercises?.length);
             renderTeacherAnalyticsSummary(rows);
 
             const accuracyRows = rows
@@ -7791,6 +7818,44 @@
             renderAnalyticsBars('analyticsSpeedBars', speedRows, row => Number(row.averageTypingSpeed), row => formatTypingSpeed(row.averageTypingSpeed), true);
             renderAnalyticsProgressCards(rows);
             renderAnalyticsTable(rows);
+        }
+
+        function downloadTeacherAnalyticsCsv() {
+            if (activeTeacherTab !== 'analytics' || document.getElementById('analyticsExportButton').disabled) return;
+            const selectedExercise = document.getElementById('analyticsExerciseFilter').value;
+            const lines = [csvLine(['الرقم التدريبي', 'الاسم', 'اسم التمرين', 'الدقة', 'السرعة', 'حالة المراجعة'])];
+            // Quoting alone does not stop spreadsheet programs from evaluating a text cell as a formula.
+            const safeText = value => {
+                const text = String(value ?? '');
+                return /^[\s\u0000-\u001f]*[=+@-]/.test(text) ? "'" + text : text;
+            };
+            for (const student of getFilteredTeacherAnalyticsRows()) {
+                for (const exercise of student.exercises || []) {
+                    if (selectedExercise && normalizeTeacherSearchValue(exercise.name) !== selectedExercise) continue;
+                    const status = exercise.completed ? 'معتمد' : exercise.pending ? 'قيد المراجعة'
+                        : exercise.rejected ? 'مرفوض' : 'لم يبدأ';
+                    lines.push(csvLine([
+                        safeText(student.traineeId), safeText(student.name), safeText(exercise.name),
+                        Number.isFinite(exercise.bestTypingAccuracy) ? exercise.bestTypingAccuracy : '',
+                        Number.isFinite(exercise.bestTypingSpeed) ? exercise.bestTypingSpeed : '',
+                        status
+                    ]));
+                }
+            }
+            if (lines.length === 1) {
+                setTeacherStatus('analyticsMessage', 'لا توجد تمارين مطابقة للفلاتر الحالية.', 'waiting');
+                return;
+            }
+            const blob = new Blob(['\ufeff', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `student-progress-${getDateInputValue(getSaudiTime())}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            const note = teacherAnalyticsResult.limited ? ' تقتصر المقارنة على أحدث السجلات المتاحة.' : '';
+            setTeacherStatus('analyticsMessage', `تم تصدير ${lines.length - 1} صفًا. الدقة والسرعة هما أفضل قيمتين معتمدتين لكل تمرين.${note}`, 'valid');
         }
 
         function renderTeacherAnalyticsSummary(rows) {
